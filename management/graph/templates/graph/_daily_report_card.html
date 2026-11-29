@@ -1,0 +1,65 @@
+{% load l10n graph_extras %}
+{% for run in runs %}
+<section class="card run-card {% if animate %}animate{% endif %}" id="daily-run-{{ run.pk }}">
+  <header class="run-head">
+    <div>
+      <div class="run-title">
+        Günlük rapor — {{ run.report_date|date:"d.m.Y" }} ({{ run.cutoff_hour }}:00)
+        {% if run.status == "success" %}<span class="badge green">Başarılı</span>{% else %}<span class="badge red">Hata</span>{% endif %}
+        {% if run.trigger == "scheduled" %}<span class="badge">Zamanlanmış</span>{% else %}<span class="badge">Manuel</span>{% endif %}
+      </div>
+      <div class="muted small" style="margin-top:4px">
+        #{{ run.pk }} · {{ run.created_at|date:"d.m.Y H:i:s" }}
+        {% if run.user %}· {{ run.user.get_full_name|default:run.user.username }}{% endif %}
+        {% if run.status == "success" %}· {{ run.duration_ms|floatformat:1 }} ms{% endif %}
+      </div>
+    </div>
+  </header>
+
+  {% if run.status == "error" %}
+  <div class="error-box">
+    <strong>Günlük rapor üretilirken hata oluştu.</strong>
+    <pre>{{ run.error }}</pre>
+  </div>
+  {% else %}
+  <div class="run-section">
+    <div class="section-title">Yöneticiye gönderilecek mesaj</div>
+    <pre class="console" style="white-space:pre-wrap">{{ run.report_message }}</pre>
+  </div>
+
+  <div class="run-section">
+    <div class="section-title">Servis özeti</div>
+    <div class="mini-kpis">
+      <div class="mini-kpi"><span>Toplam talep</span><strong>{{ run.stats.toplam_talep }}</strong></div>
+      {% for label, s in run.stats.servisler.items %}
+      <div class="mini-kpi {% if s.geciken %}alert{% endif %}">
+        <span>{{ label }}</span>
+        <strong>{{ s.tamamlanan }} tamam / {{ s.bekleyen }} bekliyor / {{ s.geciken }} geciken</strong>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  {% if run.stats.en_cok_geciken %}
+  <div class="run-section">
+    <div class="section-title">En çok geciken hastane / kat</div>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>Hastane</th><th>Kat</th><th class="right">Geciken</th></tr></thead>
+        <tbody>
+          {% for w in run.stats.en_cok_geciken %}
+          <tr><td>{{ w.hastane }}</td><td>{{ w.kat }}</td><td class="right">{{ w.geciken }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endif %}
+
+  <details>
+    <summary>Ham istatistik (JSON)</summary>
+    <pre class="console">{{ run.stats|pretty_json }}</pre>
+  </details>
+  {% endif %}
+</section>
+{% endfor %}

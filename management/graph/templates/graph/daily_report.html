@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Günlük Rapor{% endblock %}
+{% block page_title %}Günlük Rapor{% endblock %}
+{% block page_sub %}Gün sonu özetini LLM ile mesaja çeviren ayrı graph (daily_graph){% endblock %}
+
+{% block content %}
+<div class="stack">
+  <div class="card">
+    <div class="card-head"><h2>Çalıştırma</h2></div>
+    <div class="card-body">
+      <p class="muted small" style="margin:0 0 14px">
+        Bu graph her gün saat 18:00'da zamanlayıcı (cron) tarafından otomatik çalıştırılır.
+        İsterseniz aşağıdaki butonla şimdi de manuel olarak çalıştırabilirsiniz; her iki
+        çalıştırma türü de aynı geçmişte (zamanlanmış/manuel etiketiyle) listelenir.
+      </p>
+      <form id="daily-run-form" method="post" action="{% url 'graph:daily_report_execute' %}">
+        {% csrf_token %}
+        <button class="btn primary" type="submit" id="daily-run-btn">
+          <span class="spinner"></span>
+          {% include "partials/_icon.html" with name="play" %}
+          <span data-label>Şimdi çalıştır</span>
+        </button>
+        <div class="field-error" id="daily-run-error" hidden style="margin-top:10px"></div>
+      </form>
+    </div>
+  </div>
+
+  <div class="stack" id="daily-results">
+    {% if runs %}
+    {% include "graph/_daily_report_card.html" with runs=runs %}
+    {% else %}
+    <div class="card" id="daily-results-placeholder">
+      <div class="empty">
+        {% include "partials/_icon.html" with name="cpu" %}
+        <div><strong>Henüz bir çalıştırma yok</strong></div>
+        <div>"Şimdi çalıştır"a basın ya da saat 18:00'ı bekleyin; üretilen rapor mesajı burada görünür.</div>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}<script src="{% static 'graph/daily_report.js' %}"></script>{% endblock %}

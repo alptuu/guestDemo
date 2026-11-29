@@ -32,6 +32,9 @@
       <a class="nav-link {% if view_name == 'graph:run_history' or view_name == 'graph:run_detail' %}active{% endif %}" href="{% url 'graph:run_history' %}">
         {% include "partials/_icon.html" with name="history" %} Çalıştırma Geçmişi
       </a>
+      <a class="nav-link {% if view_name == 'graph:daily_report' %}active{% endif %}" href="{% url 'graph:daily_report' %}">
+        {% include "partials/_icon.html" with name="clock" %} Günlük Rapor
+      </a>
 
       {% if is_panel_admin %}
       <div class="nav-label">Yönetim</div>

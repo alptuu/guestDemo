@@ -114,4 +114,36 @@ class GraphRun(models.Model):
 
         return SERVICE_CONFIG.get(self.service_type, {}).get("label", self.service_type)
 
-    
+
+class DailyReportRun(models.Model):
+    STATUS_SUCCESS = "success"
+    STATUS_ERROR = "error"
+    STATUS_CHOICES = [(STATUS_SUCCESS, "Başarılı"), (STATUS_ERROR, "Hata")]
+
+    TRIGGER_SCHEDULED = "scheduled"
+    TRIGGER_MANUAL = "manual"
+    TRIGGER_CHOICES = [(TRIGGER_SCHEDULED, "Zamanlanmış (18:00)"), (TRIGGER_MANUAL, "Manuel")]
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="daily_report_runs",
+    )
+    trigger = models.CharField(max_length=10, choices=TRIGGER_CHOICES, default=TRIGGER_MANUAL)
+    report_date = models.DateField()
+    cutoff_hour = models.PositiveSmallIntegerField(default=18)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_SUCCESS)
+    duration_ms = models.FloatField(default=0)
+    stats = models.JSONField(default=dict, blank=True)
+    report_message = models.TextField(blank=True)
+    error = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        return f"#{self.pk} Günlük rapor {self.report_date} ({self.created_at:%d.%m.%Y %H:%M})"
+

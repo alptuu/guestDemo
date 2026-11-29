@@ -8,7 +8,7 @@ from django.views.decorators.http import require_POST
 from user.permissions import is_panel_admin
 
 from . import services
-from .models import GraphRun
+from .models import DailyReportRun, GraphRun
 from .workflow import SERVICE_CONFIG
 
 
@@ -49,6 +49,25 @@ def execute(request):
     runs = [services.run_and_record(service, request.user) for service in selected]
     html = render_to_string("graph/_run_card.html", {"runs": runs, "animate": True}, request=request)
     return JsonResponse({"html": html, "count": len(runs)})
+
+
+@login_required
+def daily_report(request):
+    return render(
+        request,
+        "graph/daily_report.html",
+        {"runs": services.recent_daily_reports(10)},
+    )
+
+
+@login_required
+@require_POST
+def daily_report_execute(request):
+    run = services.run_daily_report_and_record(user=request.user, trigger=DailyReportRun.TRIGGER_MANUAL)
+    html = render_to_string("graph/_daily_report_card.html", {"runs": [run], "animate": True}, request=request)
+    if run.status == DailyReportRun.STATUS_ERROR:
+        return JsonResponse({"error": run.error, "html": html}, status=400)
+    return JsonResponse({"html": html})
 
 
 @login_required

@@ -9,9 +9,11 @@ import pandas as pd
 from django.db.models import F
 from django.utils import timezone
 
-from .models import GraphRun, Hospital, Manager, Patient
-from .workflow import SERVICE_CONFIG, GuestState, _with_lateness, load_requests_df
-from .workflow import graph as guest_graph
+from datetime import date
+
+from .models import DailyReportRun, GraphRun, Hospital, Manager, Patient
+from .workflow import DailyReportState, SERVICE_CONFIG, GuestState, _with_lateness, load_requests_df
+from .workflow import daily_graph, graph as guest_graph
 
 logger = logging.getLogger(__name__)
 
@@ -347,4 +349,43 @@ def run_and_record(service_type, user=None):
         breached_floors=kpis["breached_floors"],
         notified_count=kpis["notified_patients"],
         payload=payload,
+    )
+
+
+def recent_daily_reports(limit=10):
+    return DailyReportRun.objects.select_related("user")[:limit]
+
+
+def run_daily_report_and_record(report_date=None, cutoff_hour=18, user=None, trigger=DailyReportRun.TRIGGER_MANUAL):
+    """Günlük rapor graph'ını (daily_graph) çalıştırır ve sonucu DailyReportRun olarak kaydeder.
+
+    Hem `run_daily_builder` komutu (cron ile 18:00'da) hem de panelden "Şimdi çalıştır"
+    butonu bu fonksiyonu çağırır; böylece zamanlanmış ve manuel çalıştırmalar aynı
+    geçmişte (farklı `trigger` değeriyle) görünür.
+    """
+    resolved_date = date.fromisoformat(report_date) if report_date else date.today()
+    t0 = time.perf_counter()
+    try:
+        state = DailyReportState(report_date=report_date, cutoff_hour=cutoff_hour)
+        result = daily_graph.invoke(state)
+    except Exception as exc:  # noqa: BLE001 - hata da çalıştırma geçmişine yazılır
+        logger.exception("Günlük rapor graph'ı çalıştırılırken hata oluştu.")
+        return DailyReportRun.objects.create(
+            user=user,
+            trigger=trigger,
+            report_date=resolved_date,
+            cutoff_hour=cutoff_hour,
+            status=DailyReportRun.STATUS_ERROR,
+            duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+            error=f"{type(exc).__name__}: {exc}",
+        )
+
+    return DailyReportRun.objects.create(
+        user=user,
+        trigger=trigger,
+        report_date=resolved_date,
+        cutoff_hour=cutoff_hour,
+        duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+        stats=result.get("stats") or {},
+        report_message=result.get("report_message") or "",
     )
