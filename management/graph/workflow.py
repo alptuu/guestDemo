@@ -1,7 +1,9 @@
 import os
 from pathlib import Path
 import pandas as pd 
+from django.db.models import F
 from django.shortcuts import render
+from django.utils import timezone as dj_timezone
 from langchain_ollama import ChatOllama
 from pydantic import BaseModel
 from typing import Literal
@@ -10,9 +12,58 @@ import json
 from datetime import date
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-CSV_PATH = REPO_ROOT / "misafir_yonetimi_data" / "data" / "talepler.csv"
 
-REQUESTS_DF = pd.read_csv(CSV_PATH,encoding="utf-8-sig", sep=",",)
+REQUEST_COLUMNS = [
+    "talep_turu", "talep_detayi", "hastane_id", "kat", "oda_no", "hasta_id", "diyabetik_hasta",
+    "olusturma_zamani", "tamamlanma_zamani", "gecikme_esigi_dk",
+]
+
+
+def load_requests_df() -> pd.DataFrame:
+    """Talepleri veritabanından (canlı üretici sürekli ekler) taze olarak okur.
+
+    Not: Artık tek seferlik bir CSV/REQUESTS_DF önbelleği kullanılmıyor; her
+    çağrıda güncel veri çekilir, çünkü `generate_live_requests` komutu
+    arka planda sürekli yeni talep ekliyor.
+    """
+    from .models import Request  # Django app registry hazır olmadan import edilmesin diye gecikmeli import
+
+    qs = Request.objects.values(
+        "talep_turu", "talep_detayi", "kat", "olusturma_zamani", "tamamlanma_zamani", "gecikme_esigi_dk",
+        hastane_id=F("hospital__hastane_id"),
+        hasta_id=F("patient__hasta_id"),
+        oda_no=F("patient__oda_no"),
+        diyabetik_hasta=F("patient__diyabetik_hasta"),
+    )
+    rows = list(qs)
+    if not rows:
+        return pd.DataFrame(columns=REQUEST_COLUMNS)
+
+    df = pd.DataFrame(rows)
+    for col in ("olusturma_zamani", "tamamlanma_zamani"):
+        df[col] = df[col].apply(lambda v: dj_timezone.localtime(v).replace(tzinfo=None) if v else pd.NaT)
+    return df
+
+
+def _with_lateness(df: pd.DataFrame, cutoff: pd.Timestamp) -> pd.DataFrame:
+    """`cutoff` anına göre süre/durum/gecikme bilgisini dinamik olarak hesaplar.
+
+    Talepler artık statik 'sure_dk'/'durum'/'gecikti_mi' kolonlarıyla değil, sadece
+    oluşturma/planlanan tamamlanma zamanlarıyla saklanıyor; böylece aynı talep,
+    farklı bir "şu an"a göre sorgulandığında (ör. canlı izleme vs. gün sonu raporu)
+    doğru şekilde tamamlanmış/bekliyor/gecikmiş sayılabiliyor.
+    """
+    df = df.copy()
+    created = pd.to_datetime(df["olusturma_zamani"])
+    planned_done = pd.to_datetime(df["tamamlanma_zamani"])
+    done = planned_done.notna() & (planned_done <= cutoff)
+    duration_min = (planned_done - created).dt.total_seconds() / 60
+    wait_min = duration_min.where(done, (cutoff - created).dt.total_seconds() / 60)
+    df["sure_dk"] = wait_min.round(1)
+    df["durum"] = done.map({True: "Tamamlandı", False: "Bekliyor"})
+    df["gecikti_mi"] = wait_min > df["gecikme_esigi_dk"]
+    return df
+
 
 SERVICE_CONFIG = {
     "cafe":         {"label": "Kafe Talepleri",    "threshold": 0.20, "source": "cafe_requests", "talep_turu": "KAFE"},
@@ -38,13 +89,15 @@ def route(state: GuestState) -> Literal["notify", "stop"]:
     return "stop"
 
 def fetch_requests(state: GuestState) -> dict:
-    """service_type'a karşılık gelen talep_turu'na göre REQUESTS_DF'i filtreler,
-    ardından hastane_id, sonra kat'a göre gruplar.
+    """service_type'a karşılık gelen talep_turu'na göre güncel talepleri DB'den çeker,
+    "şu an"a göre gecikme/durum bilgisini hesaplar, ardından hastane_id, sonra kat'a göre gruplar.
 
     Dönüş: {"grouped_requests": {hastane_id: {kat: DataFrame}}}
     """
     talep_turu = SERVICE_CONFIG[state.service_type]["talep_turu"]
-    filtered_df = REQUESTS_DF[REQUESTS_DF["talep_turu"] == talep_turu]
+    df = load_requests_df()
+    filtered_df = df[df["talep_turu"] == talep_turu]
+    filtered_df = _with_lateness(filtered_df, pd.Timestamp.now())
 
     grouped = {}
     for hastane_id, hastane_df in filtered_df.groupby("hastane_id"):
@@ -135,15 +188,10 @@ def collect_daily_stats(state: DailyReportState) -> dict:
     day = pd.Timestamp(state.report_date or date.today().isoformat())
     cutoff = day + pd.Timedelta(hours=state.cutoff_hour)
 
-    df = REQUESTS_DF.copy()
-    df["_created"] = pd.to_datetime(df["olusturma_zamani"])
-    df["_done"] = pd.to_datetime(df["tamamlanma_zamani"])
-    df = df[(df["_created"] >= day) & (df["_created"] <= cutoff)]
-
-    # gecikti_mi gün sonu (22:00) itibarıyla hesaplı olduğundan gecikme kesim saatine göre yeniden bulunur.
-    done = df["_done"].notna() & (df["_done"] <= cutoff)
-    wait_min = df["sure_dk"].where(done, (cutoff - df["_created"]).dt.total_seconds() / 60)
-    df = df.assign(_done_flag=done, _late=wait_min > df["gecikme_esigi_dk"])
+    df = load_requests_df()
+    created = pd.to_datetime(df["olusturma_zamani"])
+    df = df[(created >= day) & (created <= cutoff)]
+    df = _with_lateness(df, cutoff)
 
     stats = {
         "tarih": str(day.date()),
@@ -155,13 +203,13 @@ def collect_daily_stats(state: DailyReportState) -> dict:
         sub = df[df["talep_turu"] == cfg["talep_turu"]]
         stats["servisler"][cfg["label"]] = {
             "toplam": len(sub),
-            "tamamlanan": int(sub["_done_flag"].sum()),
-            "bekleyen": int((~sub["_done_flag"]).sum()),
-            "geciken": int(sub["_late"].sum()),
+            "tamamlanan": int((sub["durum"] == "Tamamlandı").sum()),
+            "bekleyen": int((sub["durum"] == "Bekliyor").sum()),
+            "geciken": int(sub["gecikti_mi"].sum()),
             "diyabetik_hasta_talebi": int(sub["diyabetik_hasta"].sum()),
         }
 
-    worst = df[df["_late"]].groupby(["hastane_id", "kat"]).size().sort_values(ascending=False).head(3)
+    worst = df[df["gecikti_mi"]].groupby(["hastane_id", "kat"]).size().sort_values(ascending=False).head(3)
     stats["en_cok_geciken"] = [{"hastane": h, "kat": int(k), "geciken": int(n)} for (h, k), n in worst.items()]
     return {"stats": stats}
 

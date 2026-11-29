@@ -2,6 +2,82 @@ from django.conf import settings
 from django.db import models
 
 
+class Hospital(models.Model):
+    hastane_id = models.CharField(max_length=10, unique=True)
+    hastane_adi = models.CharField(max_length=120)
+    kat_sayisi = models.PositiveSmallIntegerField()
+    yatak_per_kat = models.PositiveSmallIntegerField()
+
+    class Meta:
+        ordering = ["hastane_id"]
+
+    def __str__(self):
+        return f"{self.hastane_id} - {self.hastane_adi}"
+
+
+class Manager(models.Model):
+    hospital = models.OneToOneField(Hospital, on_delete=models.CASCADE, related_name="manager")
+    rol = models.CharField(max_length=80)
+    ad_soyad = models.CharField(max_length=120)
+    eposta = models.EmailField()
+    telefon = models.CharField(max_length=30)
+
+    def __str__(self):
+        return self.ad_soyad
+
+
+class Patient(models.Model):
+    HASTA_TURU_CHOICES = [("Normal", "Normal"), ("VIP", "VIP")]
+
+    hasta_id = models.CharField(max_length=10, unique=True)
+    hospital = models.ForeignKey(Hospital, on_delete=models.CASCADE, related_name="patients")
+    kat = models.PositiveSmallIntegerField()
+    oda_no = models.CharField(max_length=10)
+    ad_soyad = models.CharField(max_length=120)
+    hasta_turu = models.CharField(max_length=10, choices=HASTA_TURU_CHOICES, default="Normal")
+    yatis_tanilari = models.CharField(max_length=255, blank=True)
+    diyabetik_hasta = models.BooleanField(default=False)
+    yatis_zamani = models.DateTimeField()
+    taburcu_zamani = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["hospital_id", "kat", "oda_no"]
+
+    def __str__(self):
+        return f"{self.hasta_id} ({self.hospital_id} kat {self.kat})"
+
+    def aktif_mi(self, zaman):
+        return self.yatis_zamani <= zaman and (self.taburcu_zamani is None or self.taburcu_zamani > zaman)
+
+
+class Request(models.Model):
+    TALEP_TURU_CHOICES = [
+        ("KAFE", "Kafe"),
+        ("TEMIZLIK-ODA", "Oda ve Temizlik"),
+        ("TEKNIK HIZMETLER", "Teknik Hizmetler"),
+    ]
+
+    talep_id = models.CharField(max_length=20, unique=True)
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name="requests")
+    hospital = models.ForeignKey(Hospital, on_delete=models.CASCADE, related_name="requests")
+    kat = models.PositiveSmallIntegerField()
+    talep_turu = models.CharField(max_length=20, choices=TALEP_TURU_CHOICES)
+    talep_detayi = models.CharField(max_length=120, blank=True)
+    olusturma_zamani = models.DateTimeField()
+    tamamlanma_zamani = models.DateTimeField(null=True, blank=True)  # planlanan/gerçek bitiş
+    gecikme_esigi_dk = models.PositiveSmallIntegerField()
+
+    class Meta:
+        ordering = ["-olusturma_zamani"]
+        indexes = [
+            models.Index(fields=["talep_turu", "olusturma_zamani"]),
+            models.Index(fields=["hospital", "kat"]),
+        ]
+
+    def __str__(self):
+        return f"{self.talep_id} - {self.talep_turu}"
+
+
 class GraphRun(models.Model):
     STATUS_SUCCESS = "success"
     STATUS_ERROR = "error"

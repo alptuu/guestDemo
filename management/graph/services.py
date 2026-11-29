@@ -6,15 +6,14 @@ import threading
 import time
 
 import pandas as pd
+from django.db.models import F
 from django.utils import timezone
 
-from .models import GraphRun
-from .workflow import REPO_ROOT, REQUESTS_DF, SERVICE_CONFIG, GuestState
+from .models import GraphRun, Hospital, Manager, Patient
+from .workflow import SERVICE_CONFIG, GuestState, _with_lateness, load_requests_df
 from .workflow import graph as guest_graph
 
 logger = logging.getLogger(__name__)
-
-DATA_DIR = REPO_ROOT / "misafir_yonetimi_data" / "data"
 
 # Node'lar print ile çıktı üretir; stdout geçici olarak yakalandığı için çalıştırmalar sıralanır.
 _RUN_LOCK = threading.Lock()
@@ -33,31 +32,43 @@ NODE_INFO = {
 PIPELINE = ["fetch", "calc", "route", "notify", "stop"]
 
 
-def _read_csv(name):
-    return pd.read_csv(DATA_DIR / name, encoding="utf-8-sig")
-
-
-_reference_cache = {}
-
-
 def reference_data():
-    if not _reference_cache:
-        hospitals = _read_csv("hastaneler.csv").to_dict("records")
-        managers = _read_csv("sorumlular.csv").to_dict("records")
-        _reference_cache["hospitals"] = {h["hastane_id"]: h["hastane_adi"] for h in hospitals}
-        _reference_cache["managers"] = {m["hastane_id"]: m for m in managers}
-        _reference_cache["patients"] = _read_csv("hastalar.csv")
-    return _reference_cache
+    """Hastane/sorumlu/hasta referans verisini veritabanından taze olarak okur.
+
+    Canlı üretici sürekli yeni hasta yatışı/taburculuğu ekleyebildiği için burada
+    önbellek tutulmaz; her çağrı güncel durumu yansıtır.
+    """
+    hospitals = {h.hastane_id: h.hastane_adi for h in Hospital.objects.all()}
+    managers = {
+        m["hospital__hastane_id"]: {
+            "hastane_id": m["hospital__hastane_id"],
+            "rol": m["rol"],
+            "ad_soyad": m["ad_soyad"],
+            "eposta": m["eposta"],
+            "telefon": m["telefon"],
+        }
+        for m in Manager.objects.values("hospital__hastane_id", "rol", "ad_soyad", "eposta", "telefon")
+    }
+    patients = pd.DataFrame(
+        list(
+            Patient.objects.filter(taburcu_zamani__isnull=True).values(
+                "diyabetik_hasta", hastane_id=F("hospital__hastane_id")
+            )
+        ),
+        columns=["diyabetik_hasta", "hastane_id"],
+    )
+    return {"hospitals": hospitals, "managers": managers, "patients": patients}
 
 
 def service_choices():
+    df = load_requests_df()
     return [
         {
             "key": key,
             "label": cfg["label"],
             "talep_turu": cfg["talep_turu"],
             "threshold_pct": round(cfg["threshold"] * 100, 2),
-            "rows": int((REQUESTS_DF["talep_turu"] == cfg["talep_turu"]).sum()),
+            "rows": int((df["talep_turu"] == cfg["talep_turu"]).sum()),
         }
         for key, cfg in SERVICE_CONFIG.items()
     ]
@@ -78,7 +89,7 @@ def blueprint():
 
 def dashboard_stats():
     ref = reference_data()
-    df = REQUESTS_DF
+    df = _with_lateness(load_requests_df(), pd.Timestamp.now())
     patients = ref["patients"]
 
     services = []
@@ -115,11 +126,11 @@ def dashboard_stats():
             }
         )
 
-    hours = pd.to_datetime(df["olusturma_zamani"]).dt.hour
     hourly = []
     peak = 1
-    for hour in range(int(hours.min()), int(hours.max()) + 1):
-        in_hour = df[hours == hour]
+    hours = pd.to_datetime(df["olusturma_zamani"]).dt.hour if not df.empty else None
+    for hour in range(24):
+        in_hour = df[hours == hour] if hours is not None else df.iloc[0:0]
         counts = [int((in_hour["talep_turu"] == cfg["talep_turu"]).sum()) for cfg in SERVICE_CONFIG.values()]
         peak = max(peak, sum(counts))
         hourly.append({"hour": f"{hour:02d}", "counts": counts, "total": sum(counts)})

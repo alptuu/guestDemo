@@ -3,6 +3,13 @@
 26.11.2026 tarihli, 3 hastane için tek günlük simülasyon (07:00–22:00).
 `python generate_data.py` aynı seed ile veriyi baştan üretir.
 
+> **Not (canlı sunucu):** Çalışan Django uygulaması artık bu CSV dosyalarını
+> kullanmıyor. Sürekli ve düzensiz aralıklı canlı talep üretimi, veritabanı
+> üzerinden `management/graph/management/commands/seed_live_data.py` ve
+> `generate_live_requests.py` komutlarıyla yapılır (bkz. `management/graph/simulation.py`).
+> Buradaki CSV'ler yalnızca referans/dokümantasyon ve orijinal senaryo tasarımı
+> için saklanıyor.
+
 ## Dosyalar (`data/`)
 
 | Dosya | İçerik |

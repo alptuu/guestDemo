@@ -1,10 +1,13 @@
+from datetime import timedelta
+
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from user.models import Profile
 
-from .models import GraphRun
+from .models import GraphRun, Hospital, Manager, Patient, Request
 
 User = get_user_model()
 
@@ -17,6 +20,29 @@ class PanelTests(TestCase):
         cls.admin = User.objects.create_user("root", password="pw-12345-x")
         cls.admin.profile.role = Profile.ROLE_ADMIN
         cls.admin.profile.save()
+
+        # Talepler artık canlı üreticiyle veritabanına yazılıyor (CSV mock verisi kalkmıştır);
+        # H01/kat1'deki kafe taleplerinin tamamı gecikmiş olacak şekilde eşik aşımı kurgulanır.
+        hospital = Hospital.objects.create(
+            hastane_id="H01", hastane_adi="Merkez Hastanesi", kat_sayisi=2, yatak_per_kat=5
+        )
+        Manager.objects.create(
+            hospital=hospital, rol="Destek Hizmetleri Müdürü", ad_soyad="Ayşe Demir",
+            eposta="ayse.demir@ornek-hastane.test", telefon="+90 555 000 0101",
+        )
+        now = timezone.now()
+        for i in range(5):
+            patient = Patient.objects.create(
+                hasta_id=f"P{i + 1:04d}", hospital=hospital, kat=1, oda_no=f"10{i}",
+                ad_soyad="Test Hasta", hasta_turu="Normal", yatis_tanilari="",
+                diyabetik_hasta=False, yatis_zamani=now - timedelta(days=1),
+            )
+            Request.objects.create(
+                talep_id=f"T{i + 1:05d}", patient=patient, hospital=hospital, kat=1,
+                talep_turu="KAFE", talep_detayi="Çay",
+                olusturma_zamani=now - timedelta(hours=2), tamamlanma_zamani=None,
+                gecikme_esigi_dk=45,
+            )
 
     def test_login_required(self):
         response = self.client.get(reverse("graph:dashboard"))
