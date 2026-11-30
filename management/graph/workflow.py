@@ -169,7 +169,7 @@ graph = builder.compile()
 
 # Günlük rapor graph'ı: saat 18:00'a kadar yapılan işleri LLM ile mesaja çevirir.
 # Çalıştırma zamanını (18:00) dışarıdaki bir zamanlayıcı belirler: daily_graph.invoke(DailyReportState())
-DAILY_REPORT_MODEL = os.environ.get("DAILY_REPORT_MODEL", "llama3.1")
+DAILY_REPORT_MODEL = os.environ.get("DAILY_REPORT_MODEL", "qwen2.5-cpu")
 
 DAILY_REPORT_PROMPT = """Sen bir hastane misafir hizmetleri asistanısın.
 Sana verilen JSON, belirtilen saate kadar o gün yapılan işlerin özetidir.
