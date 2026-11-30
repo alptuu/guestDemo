@@ -41,7 +41,9 @@ def load_requests_df() -> pd.DataFrame:
 
     df = pd.DataFrame(rows)
     for col in ("olusturma_zamani", "tamamlanma_zamani"):
-        df[col] = df[col].apply(lambda v: dj_timezone.localtime(v).replace(tzinfo=None) if v else pd.NaT)
+        # pd.notna: dolu/boş karışık kolonda pandas None'ları NaT'ye çevirir ve bool(NaT) True'dur,
+        # bu yüzden `if v` yerine NaT'yi de boş sayan pd.notna kullanılıyor.
+        df[col] = df[col].apply(lambda v: dj_timezone.localtime(v).replace(tzinfo=None) if pd.notna(v) else pd.NaT)
     return df
 
 
@@ -184,9 +186,17 @@ class DailyReportState(BaseModel):
     report_message: str | None = None
 
 
+def _now() -> pd.Timestamp:
+    """Şu anki yerel zaman (naive). Testlerde sabit bir "şu an" vermek için ayrı fonksiyon."""
+    return pd.Timestamp.now()
+
+
 def collect_daily_stats(state: DailyReportState) -> dict:
     day = pd.Timestamp(state.report_date or date.today().isoformat())
-    cutoff = day + pd.Timedelta(hours=state.cutoff_hour)
+    # Değerlendirme anı: rapor günü cutoff_hour (18:00) ile şu andan hangisi erkense.
+    # Böylece 18:00'den önce yapılan manuel çalıştırmalar, henüz gerçekleşmemiş
+    # planlanan bitişleri "tamamlandı" saymaz ve bekleme sürelerini 18:00'e kadar şişirmez.
+    cutoff = min(day + pd.Timedelta(hours=state.cutoff_hour), _now())
 
     df = load_requests_df()
     created = pd.to_datetime(df["olusturma_zamani"])
@@ -195,7 +205,7 @@ def collect_daily_stats(state: DailyReportState) -> dict:
 
     stats = {
         "tarih": str(day.date()),
-        "saat": f"{state.cutoff_hour:02d}:00",
+        "saat": cutoff.strftime("%H:%M"),   # raporun gerçekten hangi saate göre hesaplandığı
         "toplam_talep": len(df),
         "servisler": {},
     }

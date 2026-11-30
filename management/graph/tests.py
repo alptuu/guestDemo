@@ -1,5 +1,7 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
+from unittest import mock
 
+import pandas as pd
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
@@ -7,6 +9,7 @@ from django.utils import timezone
 
 from user.models import Profile
 
+from . import workflow
 from .models import GraphRun, Hospital, Manager, Patient, Request
 
 User = get_user_model()
@@ -88,3 +91,60 @@ class PanelTests(TestCase):
         self.assertEqual(self.client.get(reverse("graph:run_detail", args=[theirs.pk])).status_code, 200)
         history = self.client.get(reverse("graph:run_history"))
         self.assertEqual(history.context["page"].paginator.count, 2)
+
+
+class DailyStatsCutoffTests(TestCase):
+    """Gün sonu raporu, 18:00'den önce (manuel) çalıştırıldığında gelecekteki
+    planlanan bitişlere göre değil, çalıştırıldığı ana göre değerlendirme yapmalı."""
+
+    REPORT_DATE = "2026-11-25"
+
+    @classmethod
+    def setUpTestData(cls):
+        hospital = Hospital.objects.create(
+            hastane_id="H01", hastane_adi="Merkez Hastanesi", kat_sayisi=2, yatak_per_kat=5
+        )
+
+        def local(hour, minute=0):
+            return timezone.make_aware(datetime(2026, 11, 25, hour, minute))
+
+        talepler = [
+            # (oluşturma, planlanan bitiş, eşik dk)
+            (local(14, 30), local(16, 30), 45),   # 15:00'da 30 dk'dır bekliyor, 16:30'da bitecek
+            (local(14, 50), None, 20),            # 15:00'da 10 dk'dır bekliyor
+            (local(13, 0), local(13, 20), 30),    # 13:20'de 20 dk'da tamamlandı
+        ]
+        for i, (olusturma, tamamlanma, esik) in enumerate(talepler, start=1):
+            patient = Patient.objects.create(
+                hasta_id=f"P{i:04d}", hospital=hospital, kat=1, oda_no=f"10{i}",
+                ad_soyad="Test Hasta", yatis_zamani=local(8),
+            )
+            Request.objects.create(
+                talep_id=f"T{i:05d}", patient=patient, hospital=hospital, kat=1,
+                talep_turu="KAFE", olusturma_zamani=olusturma, tamamlanma_zamani=tamamlanma,
+                gecikme_esigi_dk=esik,
+            )
+
+    def _collect(self, now):
+        state = workflow.DailyReportState(report_date=self.REPORT_DATE, cutoff_hour=18)
+        with mock.patch.object(workflow, "_now", return_value=pd.Timestamp(now)):
+            return workflow.collect_daily_stats(state)["stats"]
+
+    def test_manual_run_before_cutoff_uses_current_time(self):
+        stats = self._collect("2026-11-25 15:00")
+        kafe = stats["servisler"]["Kafe Talepleri"]
+
+        self.assertEqual(stats["saat"], "15:00")
+        self.assertEqual(kafe["toplam"], 3)
+        self.assertEqual(kafe["tamamlanan"], 1)   # sadece 13:20'de biten
+        self.assertEqual(kafe["bekleyen"], 2)     # 16:30'da bitecek olan henüz bitmedi
+        self.assertEqual(kafe["geciken"], 0)      # bekleme süreleri (30, 10 dk) eşiklerin altında
+
+    def test_run_after_cutoff_hour_uses_cutoff_hour(self):
+        stats = self._collect("2026-11-30 10:00")   # geçmiş bir günün raporu
+        kafe = stats["servisler"]["Kafe Talepleri"]
+
+        self.assertEqual(stats["saat"], "18:00")
+        self.assertEqual(kafe["tamamlanan"], 2)   # 16:30'da biten de 18:00 itibarıyla tamamlandı
+        self.assertEqual(kafe["bekleyen"], 1)
+        self.assertEqual(kafe["geciken"], 2)      # 120 dk > 45 ve 190 dk > 20
